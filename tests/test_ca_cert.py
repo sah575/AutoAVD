@@ -135,6 +135,7 @@ class _FakeCertAdbClient:
         self.pushed: list[tuple[str, str]] = []
         self.copied: list[tuple[str, str]] = []
         self.chmodded: list[tuple[str, str]] = []
+        self.restoreconned: list[str] = []
         self._raise_on = raise_on or set()
 
     def push_file(self, local: Path, remote: str) -> None:
@@ -152,6 +153,11 @@ class _FakeCertAdbClient:
             raise AdbCommandError("chmod failed")
         self.chmodded.append((path, mode))
 
+    def restorecon(self, path: str) -> None:
+        if "restorecon" in self._raise_on:
+            raise AdbCommandError("restorecon failed")
+        self.restoreconned.append(path)
+
 
 def test_install_ca_certificate_pushes_copies_and_chmods(tmp_path: Path) -> None:
     cert_path = _generate_self_signed_cert(tmp_path / "burp-ca.der")
@@ -166,6 +172,7 @@ def test_install_ca_certificate_pushes_copies_and_chmods(tmp_path: Path) -> None
     assert adb.pushed[0][1] == f"/sdcard/{filename}"
     assert adb.copied == [(f"/sdcard/{filename}", f"/system/etc/security/cacerts/{filename}")]
     assert adb.chmodded == [(f"/system/etc/security/cacerts/{filename}", "644")]
+    assert adb.restoreconned == [f"/system/etc/security/cacerts/{filename}"]
 
 
 def test_install_ca_certificate_fails_when_file_missing(tmp_path: Path) -> None:
@@ -196,3 +203,18 @@ def test_install_ca_certificate_fails_when_adb_push_errors(tmp_path: Path) -> No
 
     assert check.status == "fail"
     assert "Could not install" in check.message
+
+
+def test_install_ca_certificate_warns_when_restorecon_fails(tmp_path: Path) -> None:
+    """The file is still copied into place with correct permissions - only the
+    SELinux relabel failed - so this is a warn (cert may silently be untrusted),
+    not a hard fail (the earlier steps that actually write the file did
+    succeed)."""
+    cert_path = _generate_self_signed_cert(tmp_path / "cert.pem")
+    adb = _FakeCertAdbClient(raise_on={"restorecon"})
+
+    check = install_ca_certificate(adb, cert_path)  # type: ignore[arg-type]
+
+    assert check.status == "warn"
+    assert "SELinux" in check.message
+    assert adb.chmodded  # earlier steps still ran

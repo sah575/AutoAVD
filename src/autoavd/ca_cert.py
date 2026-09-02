@@ -81,6 +81,25 @@ def install_ca_certificate(adb: AdbClient, cert_path: Path) -> Check:
             message=f"Could not install the CA certificate onto the device: {exc}",
         )
 
+    try:
+        adb.restorecon(remote_system_path)
+    except (AdbCommandError, AdbTimeoutError) as exc:
+        return Check(
+            name="ca_cert",
+            status="warn",
+            message=(
+                "CA certificate file was copied into the system trust store, but "
+                f"relabeling its SELinux context failed ({exc}). Under SELinux "
+                "enforcing mode a file copied in via `cp` can keep the context of "
+                "its source location (e.g. /sdcard's) instead of the destination "
+                "directory's `system_file` - Android then silently refuses to "
+                "trust the cert even though it's present with correct "
+                f"permissions. Try `adb shell restorecon -v {remote_system_path}` "
+                "manually."
+            ),
+            details={"filename": filename, "system_path": remote_system_path},
+        )
+
     return Check(
         name="ca_cert",
         status="pass",

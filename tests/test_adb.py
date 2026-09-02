@@ -245,6 +245,20 @@ def test_chmod_uses_shell_chmod(tmp_path: Path) -> None:
     assert seen_args == [["shell", "chmod", "644", "/system/etc/security/cacerts/cert.pem"]]
 
 
+def test_restorecon_uses_shell_restorecon(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    seen_args: list[list[str]] = []
+    client._run = lambda args, timeout=None: (  # type: ignore[method-assign]
+        seen_args.append(args) or _completed()
+    )
+
+    client.restorecon("/system/etc/security/cacerts/cert.pem")
+
+    assert seen_args == [
+        ["shell", "restorecon", "-v", "/system/etc/security/cacerts/cert.pem"]
+    ]
+
+
 def test_root_raises_actionable_error_when_adb_command_fails(tmp_path: Path) -> None:
     client = _client(tmp_path)
 

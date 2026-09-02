@@ -35,6 +35,7 @@ class _FakeEnvAdbClient:
         self.pushed: list[tuple[str, str]] = []
         self.copied: list[tuple[str, str]] = []
         self.chmodded: list[tuple[str, str]] = []
+        self.restoreconned: list[str] = []
 
     def _maybe_raise(self, name: str) -> None:
         if name in self._raise_on:
@@ -100,6 +101,10 @@ class _FakeEnvAdbClient:
     def chmod(self, path: str, mode: str) -> None:
         self._maybe_raise("chmod")
         self.chmodded.append((path, mode))
+
+    def restorecon(self, path: str) -> None:
+        self._maybe_raise("restorecon")
+        self.restoreconned.append(path)
 
 
 def _statuses(checks: list) -> dict[str, str]:  # type: ignore[type-arg]

@@ -77,6 +77,20 @@ class AdbClient:
             lambda: self._run(["shell", "chmod", mode, path]),
         )
 
+    def restorecon(self, path: str) -> None:
+        """Relabel path's SELinux context to match its parent directory's
+        default (e.g. ``system_file`` for /system/etc/security/cacerts). A
+        file copied in via ``cp`` can otherwise keep the context of its source
+        location (e.g. /sdcard's) instead of picking up the destination
+        directory's - under SELinux enforcing mode that mismatch makes Android
+        silently refuse to trust a CA cert file even though it's present with
+        correct ownership and permissions."""
+        self._run_audited(
+            "adb.restorecon",
+            {"path": path},
+            lambda: self._run(["shell", "restorecon", "-v", path]),
+        )
+
     def adb_version(self) -> str:
         def _get() -> str:
             result = self._run(["version"])
