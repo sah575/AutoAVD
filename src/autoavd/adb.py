@@ -372,9 +372,13 @@ class AdbClient:
                 f"could not run '{self._settings.adb_binary}': {exc}"
             ) from exc
         if result.returncode != 0:
-            stderr = result.stderr.decode("utf-8", errors="replace")
+            # Some adb-shelled-out commands (e.g. toolbox/busybox `ping` on
+            # certain system images) write their actual failure reason to
+            # stdout rather than stderr - showing only stderr here would
+            # silently produce an empty, undiagnosable error message.
+            output = _combined_output(result)
             raise AdbCommandError(
-                f"adb command failed (exit {result.returncode}): {' '.join(args)}: {stderr}"
+                f"adb command failed (exit {result.returncode}): {' '.join(args)}: {output}"
             )
         return result
 

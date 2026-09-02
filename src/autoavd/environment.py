@@ -167,23 +167,30 @@ def _proxy_check(adb: AdbClient, proxy_host_port: str) -> Check:
 
 
 def _device_internet_check(adb: AdbClient, settings: Settings) -> Check:
-    """Raw device-side reachability, distinct from ``_proxy_check`` (which only
-    confirms the global HTTP proxy *setting* matches, not that anything useful
-    is listening on the other end)."""
+    """Raw device-side ICMP reachability, distinct from ``_proxy_check`` (which
+    only confirms the global HTTP proxy *setting* matches, not that anything
+    useful is listening on the other end). Deliberately a "warn", not a
+    "fail": the Android emulator's default virtual networking (SLIRP/goldfish)
+    very often does not forward ICMP echo to the outside world at all, even
+    when TCP/HTTP(S) - what Burp interception actually needs - works fine.
+    Treating this as fatal would flag a perfectly working setup as unhealthy.
+    """
     host = settings.device_internet_check_host
     try:
         output = adb.ping(host, count=1)
     except (AdbCommandError, AdbTimeoutError) as exc:
         return Check(
             name="device_internet",
-            status="fail",
+            status="warn",
             message=(
-                f"Device could not reach {host} - no network connectivity from the "
-                "device itself. If this follows right after starting the emulator, "
-                "its virtual network may not be up yet; if the HTTP proxy is set to "
-                "an address nothing is listening on, this can also manifest as "
-                "Android reporting 'no internet' even though the emulator's host "
-                "network is fine."
+                f"Device could not ping {host}. This is commonly just the "
+                "Android emulator's virtual network not forwarding ICMP - TCP/"
+                "HTTP(S) traffic (what Burp interception needs) can still work "
+                "fine even when ping fails, so this alone isn't conclusive. If "
+                "HTTP(S) requests are also failing: this can follow right after "
+                "starting the emulator (virtual network not up yet - retry in a "
+                "few seconds), or mean the HTTP proxy is pointed at an address "
+                "nothing is listening on."
             ),
             details={"error": str(exc)},
         )

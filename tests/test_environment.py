@@ -247,6 +247,20 @@ def test_bootstrap_environment_sets_proxy_and_warns_without_cert(tmp_path: Path)
     assert adb.get_global_setting("http_proxy") == settings.proxy_host_port
 
 
+def test_bootstrap_environment_warns_not_fails_when_ping_is_blocked() -> None:
+    """The Android emulator's default networking very often doesn't forward
+    ICMP even when TCP/HTTP(S) - what Burp interception actually needs -
+    works fine, so a failed ping alone must not flag the whole run unhealthy."""
+    adb = _FakeEnvAdbClient(raise_on={"ping"})
+    settings = Settings(_env_file=None)
+
+    report = bootstrap_environment(settings, adb)  # type: ignore[arg-type]
+
+    statuses = _statuses(report.checks)
+    assert statuses["device_internet"] == "warn"
+    assert report.healthy is True
+
+
 def test_bootstrap_environment_installs_configured_cert(tmp_path: Path) -> None:
     cert_path = _generate_ca_cert(tmp_path / "ca.pem")
     adb = _FakeEnvAdbClient()

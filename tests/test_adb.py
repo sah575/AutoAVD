@@ -154,6 +154,23 @@ def test_missing_adb_binary_raises_adb_command_error_not_oserror(tmp_path: Path)
         raise AssertionError("expected AdbCommandError")
 
 
+def test_command_failure_message_includes_stdout_not_just_stderr(tmp_path: Path) -> None:
+    """Some adb-shelled-out commands (e.g. toolbox/busybox `ping`) write their
+    actual failure reason to stdout, not stderr - the error message must not
+    silently drop it."""
+    script = tmp_path / "fake-adb"
+    script.write_text(
+        "#!/bin/sh\necho 'sendto: Network is unreachable'\nexit 1\n"
+    )
+    script.chmod(0o755)
+    client = AdbClient(
+        _settings(adb_binary=str(script), audit_log_path=tmp_path / "audit.jsonl")
+    )
+
+    with pytest.raises(AdbCommandError, match="Network is unreachable"):
+        client.adb_version()
+
+
 def test_ping_returns_combined_output(tmp_path: Path) -> None:
     client = _client(tmp_path)
     seen_args: list[list[str]] = []
