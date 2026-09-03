@@ -276,6 +276,52 @@ def test_bootstrap_environment_installs_configured_cert(tmp_path: Path) -> None:
     assert report.healthy is True
 
 
+def test_bootstrap_environment_reboots_to_make_the_new_cert_trusted(tmp_path: Path) -> None:
+    """Android only picks up /system/etc/security/cacerts at boot - a cert
+    copied in while the device is already running isn't actually trusted
+    (nor shown under Trusted credentials > System) until the next boot, even
+    though the install itself reports pass."""
+    cert_path = _generate_ca_cert(tmp_path / "ca.pem")
+    adb = _FakeEnvAdbClient()
+    settings = Settings(_env_file=None, ca_cert_path=cert_path, reboot_wait_timeout_seconds=45.0)
+
+    report = bootstrap_environment(settings, adb)  # type: ignore[arg-type]
+
+    statuses = _statuses(report.checks)
+    assert statuses["ca_cert_trust_reload"] == "pass"
+    assert adb.reboot_calls == 1
+    assert adb.wait_for_device_calls == [45.0]
+    assert adb.wait_for_boot_completed_calls == [45.0]
+    assert adb.root_calls == 2  # once up front, once again after the reboot
+    assert report.healthy is True
+
+
+def test_bootstrap_environment_warns_when_post_cert_reboot_fails(tmp_path: Path) -> None:
+    cert_path = _generate_ca_cert(tmp_path / "ca.pem")
+    adb = _FakeEnvAdbClient(raise_on={"wait_for_boot_completed"})
+    settings = Settings(_env_file=None, ca_cert_path=cert_path)
+
+    report = bootstrap_environment(settings, adb)  # type: ignore[arg-type]
+
+    statuses = _statuses(report.checks)
+    assert statuses["ca_cert"] == "pass"
+    assert statuses["ca_cert_trust_reload"] == "warn"
+    assert report.healthy is True  # a warn must not flag the whole run unhealthy
+
+
+def test_bootstrap_environment_does_not_reboot_when_cert_install_fails() -> None:
+    adb = _FakeEnvAdbClient()
+    settings = Settings(_env_file=None, ca_cert_path=Path("/nonexistent/ca.pem"))
+
+    report = bootstrap_environment(settings, adb)  # type: ignore[arg-type]
+
+    statuses = _statuses(report.checks)
+    assert statuses["ca_cert"] == "fail"
+    assert "ca_cert_trust_reload" not in statuses
+    assert adb.reboot_calls == 0
+    assert report.healthy is False
+
+
 def test_bootstrap_environment_stops_early_when_no_device_connected() -> None:
     adb = _FakeEnvAdbClient(devices=[])
     settings = Settings(_env_file=None)

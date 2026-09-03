@@ -200,6 +200,39 @@ def _device_internet_check(adb: AdbClient, settings: Settings) -> Check:
     )
 
 
+def _reload_trust_store_check(adb: AdbClient, reboot_wait_timeout_seconds: float) -> Check:
+    """Android reads /system/etc/security/cacerts once at boot and caches it -
+    a certificate copied in while the device is already running sits there
+    with correct ownership/context but is not yet trusted by system_server or
+    by apps' own TrustManagers (nor shown under Settings > Trusted
+    credentials > System) until the next boot. Without this, a `ca_cert:
+    pass` would be misleading: the file is installed but not yet actually
+    trusted, and the app launched right after would still hit TLS errors
+    against the proxy.
+    """
+    try:
+        adb.reboot()
+        adb.wait_for_device(reboot_wait_timeout_seconds)
+        adb.wait_for_boot_completed(reboot_wait_timeout_seconds)
+        adb.root()
+    except (AdbCommandError, AdbTimeoutError) as exc:
+        return Check(
+            name="ca_cert_trust_reload",
+            status="warn",
+            message=(
+                f"CA certificate was installed but rebooting to make Android pick it up "
+                f"failed ({exc}). Reboot the device manually before relying on the proxy - "
+                "otherwise apps may still reject the certificate as untrusted even though "
+                "it's present in the system store."
+            ),
+        )
+    return Check(
+        name="ca_cert_trust_reload",
+        status="pass",
+        message="Device was rebooted so the newly-installed CA certificate is trusted.",
+    )
+
+
 def bootstrap_environment(settings: Settings, adb: AdbClient) -> CheckReport:
     """Prepares the device for an intercepting proxy (Burp or otherwise):
     root/verity/remount, then point the device's global HTTP proxy at it and
@@ -220,7 +253,10 @@ def bootstrap_environment(settings: Settings, adb: AdbClient) -> CheckReport:
         return CheckReport(healthy=False, checks=checks)
 
     if settings.ca_cert_path is not None:
-        checks.append(install_ca_certificate(adb, settings.ca_cert_path))
+        ca_check = install_ca_certificate(adb, settings.ca_cert_path)
+        checks.append(ca_check)
+        if ca_check.status == "pass":
+            checks.append(_reload_trust_store_check(adb, settings.reboot_wait_timeout_seconds))
     else:
         checks.append(
             Check(
