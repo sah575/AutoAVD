@@ -8,6 +8,7 @@ from rich.console import Console
 
 from autoavd.adb import AdbClient
 from autoavd.apk_library import get_apk_path, list_apks, register_apk
+from autoavd.ca_cert import compute_android_cert_filename, load_certificate
 from autoavd.config import Settings
 from autoavd.device_setup import prepare_apk_for_burp
 from autoavd.emulator import list_avds
@@ -166,6 +167,23 @@ def add_apk_command(apk_path: Path) -> None:
         raise typer.Exit(code=1) from exc
     label = entry.package_name or "package unknown"
     console.print(f"[green]Added {entry.apk_id} ({label}).[/green]")
+
+
+@app.command("cert-hash")
+def cert_hash_command(cert_path: Path) -> None:
+    """Print the Android system-trust-store filename (<hash>.0) for a CA
+    certificate (PEM or DER - e.g. Burp's), so it can be pushed to
+    /system/etc/security/cacerts/<hash>.0 by hand without recomputing the
+    OpenSSL-compatible subject_hash_old value yourself."""
+    if not cert_path.is_file():
+        console.print(f"[red]Certificate file does not exist: {cert_path}[/red]")
+        raise typer.Exit(code=1)
+    try:
+        certificate = load_certificate(cert_path.read_bytes())
+    except ValueError as exc:
+        console.print(f"[red]Could not parse certificate at {cert_path}: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(compute_android_cert_filename(certificate))
 
 
 @app.command("list-avds")

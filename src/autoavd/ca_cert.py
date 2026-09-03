@@ -29,7 +29,11 @@ def compute_android_cert_filename(certificate: x509.Certificate) -> str:
     return f"{hash_value:08x}.0"
 
 
-def _load_certificate(cert_bytes: bytes) -> x509.Certificate:
+def load_certificate(cert_bytes: bytes) -> x509.Certificate:
+    """Load a CA certificate from raw PEM or DER bytes - autodetected by
+    whether the content starts with a PEM header. Public so callers (e.g. the
+    CLI's ``cert-hash`` command) can compute an Android cert filename without
+    duplicating this detection logic."""
     if cert_bytes.lstrip().startswith(b"-----BEGIN"):
         return x509.load_pem_x509_certificate(cert_bytes)
     return x509.load_der_x509_certificate(cert_bytes)
@@ -51,7 +55,7 @@ def install_ca_certificate(adb: AdbClient, cert_path: Path) -> Check:
         )
 
     try:
-        certificate = _load_certificate(cert_path.read_bytes())
+        certificate = load_certificate(cert_path.read_bytes())
     except ValueError as exc:
         return Check(
             name="ca_cert",

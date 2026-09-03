@@ -11,9 +11,9 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 from autoavd.ca_cert import (
-    _load_certificate,
     compute_android_cert_filename,
     install_ca_certificate,
+    load_certificate,
 )
 from autoavd.errors import AdbCommandError
 
@@ -37,7 +37,7 @@ def _generate_self_signed_cert(path: Path, *, common_name: str = "AutoAVD Test C
 
 def test_compute_android_cert_filename_has_expected_shape(tmp_path: Path) -> None:
     cert_path = _generate_self_signed_cert(tmp_path / "cert.pem")
-    certificate = _load_certificate(cert_path.read_bytes())
+    certificate = load_certificate(cert_path.read_bytes())
 
     filename = compute_android_cert_filename(certificate)
 
@@ -78,7 +78,7 @@ def test_compute_android_cert_filename_matches_openssl_subject_hash_old(tmp_path
         text=True,
     ).stdout.strip()
 
-    certificate = _load_certificate(cert_path.read_bytes())
+    certificate = load_certificate(cert_path.read_bytes())
     filename = compute_android_cert_filename(certificate)
 
     assert filename == f"{expected}.0"
@@ -124,7 +124,7 @@ def test_compute_android_cert_filename_matches_openssl_for_der_input(tmp_path: P
         text=True,
     ).stdout.strip()
 
-    certificate = _load_certificate(der_path.read_bytes())
+    certificate = load_certificate(der_path.read_bytes())
     filename = compute_android_cert_filename(certificate)
 
     assert filename == f"{expected}.0"
