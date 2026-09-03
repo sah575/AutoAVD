@@ -2,7 +2,7 @@ import threading
 from collections.abc import Callable
 from typing import TypeVar
 
-from autoavd.errors import AutoAvdError
+from autoavd.errors import AdbTimeoutError
 
 T = TypeVar("T")
 
@@ -27,7 +27,11 @@ def run_with_timeout(fn: Callable[[], T], *, timeout: float) -> T:
     if worker.is_alive():
         # The thread cannot be killed; abandon it as a daemon so the interpreter
         # can still exit promptly instead of waiting for it to finish naturally.
-        raise AutoAvdError(f"operation did not complete within {timeout} seconds")
+        # Raised as AdbTimeoutError (not the AutoAvdError base class) so every
+        # `except (AdbCommandError, AdbTimeoutError)` around an AdbClient call
+        # actually catches this instead of the exception reaching the CLI
+        # unhandled - this is the only caller of run_with_timeout.
+        raise AdbTimeoutError(f"operation did not complete within {timeout} seconds")
     if error:
         raise error[0]
     return result[0]
