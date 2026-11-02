@@ -13,6 +13,7 @@ from cryptography.x509.oid import NameOID
 from autoavd.ca_cert import (
     compute_android_cert_filename,
     install_ca_certificate,
+    install_ca_certificate_tmpfs,
     load_certificate,
 )
 from autoavd.errors import AdbCommandError
@@ -131,12 +132,25 @@ def test_compute_android_cert_filename_matches_openssl_for_der_input(tmp_path: P
 
 
 class _FakeCertAdbClient:
-    def __init__(self, *, raise_on: set[str] | None = None) -> None:
+    def __init__(
+        self, *, raise_on: set[str] | None = None, existing_file: bytes | None = None
+    ) -> None:
         self.pushed: list[tuple[str, str]] = []
         self.copied: list[tuple[str, str]] = []
         self.chmodded: list[tuple[str, str]] = []
         self.restoreconned: list[str] = []
         self._raise_on = raise_on or set()
+        self._existing_file = existing_file
+
+    def file_exists(self, path: str) -> bool:
+        if "file_exists" in self._raise_on:
+            raise AdbCommandError("test -e failed")
+        return self._existing_file is not None
+
+    def read_file(self, path: str) -> bytes:
+        if "read_file" in self._raise_on or self._existing_file is None:
+            raise AdbCommandError("no such file")
+        return self._existing_file
 
     def push_file(self, local: Path, remote: str) -> None:
         if "push_file" in self._raise_on:
@@ -205,6 +219,40 @@ def test_install_ca_certificate_fails_when_adb_push_errors(tmp_path: Path) -> No
     assert "Could not install" in check.message
 
 
+def test_install_ca_certificate_skips_reinstall_when_already_present(tmp_path: Path) -> None:
+    """A repeat run against a device that already has this exact cert must not
+    re-push/copy/chmod/restorecon it - that would be pure waste, and
+    bootstrap_environment uses this check's `already_installed` detail to
+    also skip the reboot that would otherwise follow."""
+    cert_path = _generate_self_signed_cert(tmp_path / "burp-ca.der")
+    certificate = load_certificate(cert_path.read_bytes())
+    pem_bytes = certificate.public_bytes(serialization.Encoding.PEM)
+    adb = _FakeCertAdbClient(existing_file=pem_bytes)
+
+    check = install_ca_certificate(adb, cert_path)  # type: ignore[arg-type]
+
+    assert check.status == "pass"
+    assert check.details["already_installed"] is True
+    assert adb.pushed == []
+    assert adb.copied == []
+    assert adb.chmodded == []
+    assert adb.restoreconned == []
+
+
+def test_install_ca_certificate_reinstalls_when_existing_file_differs(tmp_path: Path) -> None:
+    """A different cert already sitting at that path (e.g. from a previous,
+    unrelated proxy setup) must still trigger a real reinstall rather than a
+    false-positive skip."""
+    cert_path = _generate_self_signed_cert(tmp_path / "burp-ca.der")
+    adb = _FakeCertAdbClient(existing_file=b"-----BEGIN CERTIFICATE-----\nnot-the-same\n")
+
+    check = install_ca_certificate(adb, cert_path)  # type: ignore[arg-type]
+
+    assert check.status == "pass"
+    assert "already_installed" not in check.details
+    assert adb.pushed
+
+
 def test_install_ca_certificate_warns_when_restorecon_fails(tmp_path: Path) -> None:
     """The file is still copied into place with correct permissions - only the
     SELinux relabel failed - so this is a warn (cert may silently be untrusted),
@@ -218,3 +266,46 @@ def test_install_ca_certificate_warns_when_restorecon_fails(tmp_path: Path) -> N
     assert check.status == "warn"
     assert "SELinux" in check.message
     assert adb.chmodded  # earlier steps still ran
+
+
+class _FakeTmpfsAdbClient(_FakeCertAdbClient):
+    """Simulates the tmpfs mount: after the script runs, the pushed cert is
+    what the system store path reads back."""
+
+    def __init__(self, **kwargs: object) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+        self.scripts: list[str] = []
+
+    def shell_script(self, script: str) -> str:
+        if "shell_script" in self._raise_on:
+            raise AdbCommandError("mount failed")
+        self.scripts.append(script)
+        self._existing_file = Path(self.pushed[-1][0] + ".copy").read_bytes()
+        return ""
+
+    def push_file(self, local: Path, remote: str) -> None:
+        super().push_file(local, remote)
+        Path(str(local) + ".copy").write_bytes(local.read_bytes())
+
+
+def test_install_ca_certificate_tmpfs_mounts_without_touching_system(tmp_path: Path) -> None:
+    cert_path = _generate_self_signed_cert(tmp_path / "burp-ca.der")
+    adb = _FakeTmpfsAdbClient()
+
+    check = install_ca_certificate_tmpfs(adb, cert_path)  # type: ignore[arg-type]
+
+    assert check.status == "pass"
+    filename = check.details["filename"]
+    assert adb.pushed[0][1] == f"/data/local/tmp/{filename}"
+    assert "mount -t tmpfs tmpfs /system/etc/security/cacerts" in adb.scripts[0]
+    assert "chcon u:object_r:system_file:s0" in adb.scripts[0]
+    assert adb.copied == [] and adb.restoreconned == []
+
+
+def test_install_ca_certificate_tmpfs_fails_when_mount_errors(tmp_path: Path) -> None:
+    cert_path = _generate_self_signed_cert(tmp_path / "burp-ca.der")
+    adb = _FakeTmpfsAdbClient(raise_on={"shell_script"})
+
+    check = install_ca_certificate_tmpfs(adb, cert_path)  # type: ignore[arg-type]
+
+    assert check.status == "fail"

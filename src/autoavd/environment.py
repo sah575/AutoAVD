@@ -1,5 +1,5 @@
 from autoavd.adb import AdbClient
-from autoavd.ca_cert import install_ca_certificate
+from autoavd.ca_cert import install_ca_certificate, install_ca_certificate_tmpfs
 from autoavd.config import Settings
 from autoavd.errors import AdbCommandError, AdbTimeoutError
 from autoavd.models import Check, CheckReport
@@ -12,6 +12,7 @@ def ensure_device_environment(
     *,
     proxy_host_port: str,
     reboot_wait_timeout_seconds: float = 120.0,
+    remount_system: bool = True,
 ) -> list[Check]:
     """Root the device, disable dm-verity (rebooting if that's required), remount
     /system read-write, and set the device's global HTTP proxy - the exact
@@ -30,8 +31,9 @@ def ensure_device_environment(
         return checks
 
     checks.append(_root_check(adb))
-    checks.append(_disable_verity_check(adb, reboot_wait_timeout_seconds))
-    checks.append(_remount_check(adb))
+    if remount_system:
+        checks.append(_disable_verity_check(adb, reboot_wait_timeout_seconds))
+        checks.append(_remount_check(adb))
     checks.append(_proxy_check(adb, proxy_host_port))
     return checks
 
@@ -243,6 +245,7 @@ def bootstrap_environment(settings: Settings, adb: AdbClient) -> CheckReport:
             adb,
             proxy_host_port=settings.proxy_host_port,
             reboot_wait_timeout_seconds=settings.reboot_wait_timeout_seconds,
+            remount_system=settings.ca_install_method == "remount",
         )
     )
 
@@ -252,10 +255,12 @@ def bootstrap_environment(settings: Settings, adb: AdbClient) -> CheckReport:
     if device_missing:
         return CheckReport(healthy=False, checks=checks)
 
-    if settings.ca_cert_path is not None:
+    if settings.ca_cert_path is not None and settings.ca_install_method == "tmpfs":
+        checks.append(install_ca_certificate_tmpfs(adb, settings.ca_cert_path))
+    elif settings.ca_cert_path is not None:
         ca_check = install_ca_certificate(adb, settings.ca_cert_path)
         checks.append(ca_check)
-        if ca_check.status == "pass":
+        if ca_check.status == "pass" and not ca_check.details.get("already_installed"):
             checks.append(_reload_trust_store_check(adb, settings.reboot_wait_timeout_seconds))
     else:
         checks.append(

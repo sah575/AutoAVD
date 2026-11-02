@@ -1,4 +1,3 @@
-import os
 import subprocess  # nosec B404 - invoking the adb binary is the entire point of this module
 import time
 from collections.abc import Callable
@@ -8,7 +7,7 @@ from typing import TypeVar
 from autoavd.audit import emit_audit_event
 from autoavd.config import Settings
 from autoavd.errors import AdbCommandError, AdbTimeoutError, DeviceFrozenError
-from autoavd.util import run_with_timeout
+from autoavd.util import resolve_sdk_binary, run_with_timeout
 
 T = TypeVar("T")
 
@@ -90,6 +89,17 @@ class AdbClient:
             {"path": path},
             lambda: self._run(["shell", "restorecon", "-v", path]),
         )
+
+    def shell_script(self, script: str) -> str:
+        """Run ``script`` through the device's ``sh -c`` in a single adb call -
+        for multi-step sequences (e.g. the tmpfs CA mount) whose state must not
+        be observed half-applied between separate adb invocations."""
+
+        def _run_script() -> str:
+            result = self._run(["shell", script])
+            return _combined_output(result)
+
+        return self._run_audited("adb.shell_script", {"script": script}, _run_script)
 
     def adb_version(self) -> str:
         def _get() -> str:
@@ -290,6 +300,33 @@ class AdbClient:
             lambda: self._run(["shell", "settings", "put", "global", key, value]),
         )
 
+    def file_exists(self, remote_path: str) -> bool:
+        """Cheap existence check via ``adb shell test -e`` - used to skip
+        reinstalling a file (e.g. the CA cert) that's already in place instead
+        of unconditionally pushing/copying/chmod'ing it, and the reboot that
+        would otherwise follow, on every single run."""
+
+        def _check() -> bool:
+            try:
+                self._run(["shell", "test", "-e", remote_path])
+                return True
+            except AdbCommandError:
+                return False
+
+        return self._run_audited("adb.file_exists", {"remote_path": remote_path}, _check)
+
+    def read_file(self, remote_path: str) -> bytes:
+        """Return remote_path's raw bytes via ``adb exec-out cat`` - binary-safe,
+        unlike ``adb shell cat`` which can mangle bytes through the shell
+        protocol. Used to compare an already-installed file's content against
+        what would otherwise be reinstalled."""
+
+        def _read() -> bytes:
+            result = self._run(["exec-out", "cat", remote_path])
+            return result.stdout
+
+        return self._run_audited("adb.read_file", {"remote_path": remote_path}, _read)
+
     def ping(self, host: str, *, count: int = 1) -> str:
         """Raw ICMP reachability from the device's own network namespace -
         unlike checking the configured proxy value, this actually proves the
@@ -347,7 +384,7 @@ class AdbClient:
         # .env files are read as plain KEY=VALUE strings, never through a shell,
         # so a Windows-style ADB_BINARY=%LOCALAPPDATA%\...\adb.exe would
         # otherwise reach subprocess unexpanded.
-        command = [os.path.expandvars(self._settings.adb_binary)]
+        command = [resolve_sdk_binary(self._settings.adb_binary, "platform-tools")]
         if self._device_serial:
             command.extend(["-s", self._device_serial])
         command.extend(args)

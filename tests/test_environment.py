@@ -19,6 +19,7 @@ class _FakeEnvAdbClient:
         remount_output: str = "remount succeeded",
         ping_output: str = "1 packets transmitted, 1 received",
         raise_on: set[str] | None = None,
+        existing_cert_file: bytes | None = None,
     ) -> None:
         self._devices = devices if devices is not None else [("emulator-5554", "device")]
         self._root_output = root_output
@@ -36,6 +37,7 @@ class _FakeEnvAdbClient:
         self.copied: list[tuple[str, str]] = []
         self.chmodded: list[tuple[str, str]] = []
         self.restoreconned: list[str] = []
+        self._existing_cert_file = existing_cert_file
 
     def _maybe_raise(self, name: str) -> None:
         if name in self._raise_on:
@@ -105,6 +107,16 @@ class _FakeEnvAdbClient:
     def restorecon(self, path: str) -> None:
         self._maybe_raise("restorecon")
         self.restoreconned.append(path)
+
+    def file_exists(self, path: str) -> bool:
+        self._maybe_raise("file_exists")
+        return self._existing_cert_file is not None
+
+    def read_file(self, path: str) -> bytes:
+        self._maybe_raise("read_file")
+        if self._existing_cert_file is None:
+            raise AdbCommandError("no such file")
+        return self._existing_cert_file
 
 
 def _statuses(checks: list) -> dict[str, str]:  # type: ignore[type-arg]
@@ -293,6 +305,30 @@ def test_bootstrap_environment_reboots_to_make_the_new_cert_trusted(tmp_path: Pa
     assert adb.wait_for_device_calls == [45.0]
     assert adb.wait_for_boot_completed_calls == [45.0]
     assert adb.root_calls == 2  # once up front, once again after the reboot
+    assert report.healthy is True
+
+
+def test_bootstrap_environment_skips_reboot_when_cert_already_installed(tmp_path: Path) -> None:
+    """The whole point of the already-installed check: a repeat run against a
+    device that still has the cert from a previous run must not pay for
+    another full reboot just to re-confirm trust that was already
+    established."""
+    cert_path = _generate_ca_cert(tmp_path / "ca.pem")
+    from cryptography.hazmat.primitives import serialization
+
+    from autoavd.ca_cert import load_certificate
+
+    pem_bytes = load_certificate(cert_path.read_bytes()).public_bytes(serialization.Encoding.PEM)
+    adb = _FakeEnvAdbClient(existing_cert_file=pem_bytes)
+    settings = Settings(_env_file=None, ca_cert_path=cert_path)
+
+    report = bootstrap_environment(settings, adb)  # type: ignore[arg-type]
+
+    statuses = _statuses(report.checks)
+    assert statuses["ca_cert"] == "pass"
+    assert "ca_cert_trust_reload" not in statuses
+    assert adb.reboot_calls == 0
+    assert adb.pushed == []
     assert report.healthy is True
 
 

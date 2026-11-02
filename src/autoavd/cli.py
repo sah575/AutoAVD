@@ -13,6 +13,7 @@ from autoavd.config import Settings
 from autoavd.device_setup import prepare_apk_for_burp
 from autoavd.emulator import list_avds
 from autoavd.errors import AutoAvdError
+from autoavd.frida_bypass import start_frida_bypass
 from autoavd.models import ApkLibraryEntry
 
 app = typer.Typer(help="AutoAVD: one command from APK+AVD to a proxy-ready, running device.")
@@ -22,6 +23,16 @@ APK_PATH_OPTION = typer.Option(
     None,
     "--apk-path",
     help="APK file to add to the library (if not already there) and use.",
+)
+FRIDA_SCRIPT_OPTION = typer.Option(
+    None,
+    "--frida-script",
+    help="Override the frida bypass JS script (default: FRIDA_BYPASS_SCRIPT).",
+)
+FRIDA_SERVER_OPTION = typer.Option(
+    None,
+    "--frida-server",
+    help="Override the local frida-server binary to push (default: FRIDA_SERVER_LOCAL_PATH).",
 )
 
 
@@ -40,6 +51,17 @@ def prepare_apk(
         None, "--emulator-binary", help="Override EMULATOR_BINARY for this run."
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip the confirmation prompt."),
+    frida_bypass: bool = typer.Option(
+        False,
+        "--frida-bypass",
+        help="After install/launch, start frida-server on the device and spawn the "
+        "app under the JS bypass (root/emulator detection + TLS trust + SSL "
+        "pinning). Blocks and keeps the app hooked until Ctrl+C. Requires the "
+        "'frida' package: pip install frida==16.7.19 (must match the pushed "
+        "frida-server).",
+    ),
+    frida_script: Path | None = FRIDA_SCRIPT_OPTION,
+    frida_server: Path | None = FRIDA_SERVER_OPTION,
     output: Path | None = None,
 ) -> None:
     """One command, start to finish: pick an APK and an AVD, boot/reuse the
@@ -136,6 +158,26 @@ def prepare_apk(
     _emit_json(report.model_dump(), output)
     if not report.healthy:
         raise typer.Exit(code=1)
+
+    if frida_bypass:
+        console.print(
+            "[cyan]Starting frida bypass - spawning the app under the hooks "
+            "(Ctrl+C to stop)...[/cyan]"
+        )
+        try:
+            start_frida_bypass(
+                AdbClient(settings),
+                package=resolved_package,
+                script_path=frida_script or settings.frida_bypass_script,
+                server_local=frida_server or settings.frida_server_local_path,
+                device_path=settings.frida_server_device_path,
+                on_event=lambda line: console.print(line, markup=False, highlight=False),
+            )
+        except KeyboardInterrupt:
+            console.print("\n[yellow]frida bypass stopped.[/yellow]")
+        except AutoAvdError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(code=1) from exc
 
 
 @app.command("list-apks")
