@@ -44,6 +44,26 @@ or pass them per run:
 autoavd prepare-apk --adb-binary "C:\Users\me\AppData\Local\Android\Sdk\platform-tools\adb.exe"
 ```
 
+## Linux
+
+`adb`/`emulator` are auto-detected from `ANDROID_HOME`, `ANDROID_SDK_ROOT` or
+`~/Android/Sdk` (`%LOCALAPPDATA%\Android\Sdk` on Windows) when not on PATH -
+no `.env` paths needed. Your user needs `/dev/kvm` access.
+
+## CA install method
+
+`CA_INSTALL_METHOD=remount` (default) disables dm-verity, remounts `/system`
+and reboots - persistent, but recent emulator builds (37.x) boot-loop API 30
+images after `disable-verity` with `vbmeta digest mismatch`.
+`CA_INSTALL_METHOD=tmpfs` needs only root: it mounts a tmpfs over
+`/system/etc/security/cacerts` with the existing certs plus yours. No verity
+change, no reboot; gone after a reboot, so just re-run `prepare-apk`.
+Works up to API 33.
+
+If an AVD is already boot-looping from `disable-verity`, stop it and move the
+AVD's `system.img.qcow2`/`vendor.img.qcow2` out of `~/.android/avd/<name>.avd/`
+(user data is kept).
+
 ## Usage
 
 ```bash
@@ -62,6 +82,36 @@ autoavd add-apk app.apk
 autoavd list-apks
 autoavd list-avds
 ```
+
+## Frida SSL-pinning / root-detection bypass
+
+`--frida-bypass` extends `prepare-apk`: after the app is installed and
+launched, it pushes/starts a `frida-server` on the device and then **spawns
+the app under a Frida script** (`FRIDA_BYPASS_SCRIPT`, default
+`.autoavd/frida/bypass.js`) that neutralises root/emulator detection, trusts
+the proxy CA at the TLS layer, and defeats SSL public-key pinning. Spawning
+(not attaching) guarantees the hooks are in place before the app's own checks
+run. It keeps the app hooked and auto-respawns it until you press Ctrl+C.
+
+```bash
+# One cross-platform command (Windows and Linux) - same on both:
+autoavd prepare-apk --apk-id <id> --avd Pixel_6 --yes --frida-bypass
+python -m autoavd prepare-apk --apk-path app.apk --avd Pixel_6 --yes --frida-bypass
+```
+
+Requires the optional `frida` package, **pinned to match the pushed
+`frida-server`** (Frida 17's agent crashes on spawn of some RN apps on x86_64):
+
+```bash
+pip install "autoavd[frida]"     # installs frida==16.7.19
+```
+
+Relevant settings (`.env` or flags): `FRIDA_BYPASS_SCRIPT` / `--frida-script`,
+`FRIDA_SERVER_LOCAL_PATH` / `--frida-server` (the `frida-server` binary to push,
+must match the device ABI), `FRIDA_SERVER_DEVICE_PATH`. The bypass uses the
+device's existing root (`adb root`), so no `su`/reboot is needed, and nothing
+about it is OS-specific - the `frida-server` binary is an Android ELF pushed
+over adb and the host talks to it through the Frida Python bindings.
 
 ## Why "prepare-apk" doesn't just hang on a stuck emulator
 

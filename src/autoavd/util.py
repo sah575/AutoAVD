@@ -1,5 +1,9 @@
+import os
+import shutil
+import sys
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from typing import TypeVar
 
 from autoavd.errors import AdbTimeoutError
@@ -35,3 +39,32 @@ def run_with_timeout(fn: Callable[[], T], *, timeout: float) -> T:
     if error:
         raise error[0]
     return result[0]
+
+
+def _sdk_roots() -> list[Path]:
+    roots = [os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT")]
+    if sys.platform == "win32":
+        roots.append(os.path.expandvars(r"%LOCALAPPDATA%\Android\Sdk"))
+    elif sys.platform == "darwin":
+        roots.append(os.path.expanduser("~/Library/Android/sdk"))
+    else:
+        roots.append(os.path.expanduser("~/Android/Sdk"))
+    return [Path(root) for root in roots if root]
+
+
+def resolve_sdk_binary(configured: str, sdk_subdir: str) -> str:
+    """Expand %VAR%/$VAR/~ in a configured binary, and - when it is still a bare
+    name (the "adb"/"emulator" defaults) that isn't on PATH - fall back to the
+    standard Android SDK locations, so a fresh checkout works on Windows and
+    Linux alike without a .env pointing at the SDK."""
+    expanded = os.path.expanduser(os.path.expandvars(configured))
+    if os.sep in expanded or (os.altsep and os.altsep in expanded):
+        return expanded
+    if shutil.which(expanded):
+        return expanded
+    exe = expanded + (".exe" if sys.platform == "win32" and not expanded.endswith(".exe") else "")
+    for root in _sdk_roots():
+        candidate = root / sdk_subdir / exe
+        if candidate.is_file():
+            return str(candidate)
+    return expanded

@@ -6,6 +6,7 @@ import subprocess  # nosec B404 - starting the Android emulator is the point her
 
 from autoavd.config import Settings
 from autoavd.errors import AutoAvdError
+from autoavd.util import resolve_sdk_binary
 
 
 def _resolved_binary(settings: Settings) -> str:
@@ -18,7 +19,7 @@ def _resolved_binary(settings: Settings) -> str:
     PowerShell's ``$env:VAR``, which only exists inside a live PowerShell
     session.
     """
-    return os.path.expandvars(settings.emulator_binary)
+    return resolve_sdk_binary(settings.emulator_binary, "emulator")
 
 
 def _resolved_extra_args(settings: Settings) -> list[str]:
